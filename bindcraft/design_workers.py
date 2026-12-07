@@ -6,9 +6,8 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 import tempfile
-from bindcraft.accelerator import _oneapi_devices
+from bindcraft.accelerator import _disable_oneapi_compilation_cache, _oneapi_devices
 from bindcraft.af2 import campaign_length_bucket, padded_prediction_length
 from bindcraft.campaign_output import json_compatible
 from bindcraft.protein_preparation import design_residue_count
@@ -126,15 +125,6 @@ def cgroup_cpu_quota() -> int:
     except (OSError, ValueError):
         pass
     return 0
-
-SUBBATCH_MEMORY_SHARE = 0.5
-
-def campaign_subbatch_size(settings: dict, residue_count: int | None) -> int | None | str:
-    requested = settings.get('subbatch_size', 'auto')
-    if requested != 'auto' or not residue_count or _oneapi_devices():
-        return requested
-    free_gb = max((free for free, _ in design_gpu_memory_gb().values()), default=0.0)
-    return None if free_gb and estimate_design_memory_gb(residue_count) <= SUBBATCH_MEMORY_SHARE * free_gb else requested
 
 def allocated_host_cpus() -> list[int]:
     if hasattr(os, 'sched_getaffinity'):
@@ -344,6 +334,7 @@ def launch_design_workers(plan: list[dict], log_directory: str, worker_command: 
 def dispatch_design_workers(settings: dict, log_directory: str, residue_count: int | None=None, worker_command: list[str] | None=None, project_folders: tuple[str, ...]=(), worker_arguments: tuple[str, ...]=(), trajectory_budget: int | None=None) -> int | None:
     oneapi_devices = _oneapi_devices()
     if oneapi_devices:
+        _disable_oneapi_compilation_cache()
         if len(oneapi_devices) > 1:
             raise ValueError(f'BindCraft supports one Intel XPU, but JAX exposes {len(oneapi_devices)}')
         _validate_oneapi_worker_settings(settings)

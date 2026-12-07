@@ -216,8 +216,19 @@ def alphafold_prediction_metrics(alphafold_outputs: dict, seq_mask: Array, inter
         bin_centers = jnp.append(pae_bin_edges + pae_bin_width / 2, pae_bin_edges[-1] + 1.5 * pae_bin_width)
         pae = (probabilities * bin_centers).sum(-1)
         metrics['pae'] = (pae + pae.T) / 2
-        metrics['ptm'] = confidence.predicted_tm_score(pae_head['logits'], pae_head['breaks'], residue_weights=seq_mask, use_jnp=True)
-        metrics['iptm'], metrics['iptm_per_residue'] = confidence.predicted_tm_score(pae_head['logits'], pae_head['breaks'], residue_weights=seq_mask, asym_id=interface_asym_id, use_jnp=True, return_per_alignment=True)
+        confidence_logits = pae_head['logits']
+        confidence_mask = seq_mask
+        confidence_interface = interface_asym_id
+        if _oneapi_devices():
+            # oneAPI miscomputes reductions on unbucketed residue lengths here.
+            padding_length = padded_prediction_length(confidence_logits.shape[0]) - confidence_logits.shape[0]
+            if padding_length:
+                confidence_logits = jnp.pad(confidence_logits, ((0, padding_length), (0, padding_length), (0, 0)))
+                confidence_mask = jnp.pad(confidence_mask, ((0, padding_length),))
+                confidence_interface = jnp.pad(confidence_interface, ((0, padding_length),), constant_values=-1)
+        metrics['ptm'] = confidence.predicted_tm_score(confidence_logits, pae_head['breaks'], residue_weights=confidence_mask, use_jnp=True)
+        metrics['iptm'], iptm_per_residue = confidence.predicted_tm_score(confidence_logits, pae_head['breaks'], residue_weights=confidence_mask, asym_id=confidence_interface, use_jnp=True, return_per_alignment=True)
+        metrics['iptm_per_residue'] = iptm_per_residue[:seq_mask.shape[0]]
     if 'experimentally_resolved' in alphafold_outputs:
         metrics['experimentally_resolved_ca'] = jax.nn.sigmoid(alphafold_outputs['experimentally_resolved']['logits'][:, ATOM_INDEX['CA']])
     if 'distogram' in alphafold_outputs:
@@ -266,6 +277,10 @@ GRADIENT_MEMORY_SHARE = 0.80
 BYTES_PER_GIB = 1 << 30
 
 def worker_memory_budget_bytes() -> float:
+    oneapi_devices = _oneapi_devices()
+    if oneapi_devices:
+        limit = (oneapi_devices[0].memory_stats() or {}).get('bytes_limit', 0)
+        return float(limit) if limit and limit > 0 else 0.0
     from bindcraft.design_workers import design_gpu_memory_gb, visible_design_gpus
     fraction = float(os.environ.get('XLA_PYTHON_CLIENT_MEM_FRACTION') or 0.75)
     memory = design_gpu_memory_gb()
@@ -277,7 +292,8 @@ def executable_claimed_bytes(executable) -> float:
 
 def resident_design_bytes() -> float:
     try:
-        return float((jax.devices()[0].memory_stats() or {}).get('bytes_in_use', 0))
+        devices = _oneapi_devices() or jax.devices()
+        return float((devices[0].memory_stats() or {}).get('bytes_in_use', 0))
     except Exception:
         return 0.0
 

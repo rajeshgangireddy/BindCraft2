@@ -7,6 +7,9 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parent
 ENVIRONMENT_INTERPRETERS = ('.venv/bin/python', '.venv/Scripts/python.exe')
 ALREADY_SWITCHED = 'BINDCRAFT_LAUNCHER_SWITCHED'
+DESIGN_INFORMATION_FLAGS = frozenset({
+    '-h', '--help', '--list-targets', '--list-modalities', '--list-properties', '--list-core', '--list-settings',
+})
 GETTING_STARTED = """BindCraft designs a binder from one settings file:
 
     python bindcraft.py examples/pdl1_denovo.json
@@ -59,6 +62,17 @@ def designs_a_campaign(arguments: list[str]) -> bool:
     named = arguments[0] if arguments else ''
     return named == 'design' or (bool(named) and named not in COMMANDS and named not in COMMAND_MODULES and named not in package_modules() and (not named.startswith('-')))
 
+def needs_design_gpu_note(arguments: list[str], designs: bool) -> bool:
+    if not designs or DESIGN_INFORMATION_FLAGS.intersection(arguments):
+        return False
+    if not arguments or arguments[0] != 'design':
+        return True
+    from bindcraft.cli import split_campaign_presets, split_metadata_file, split_setting_overrides
+    settings_paths, _ = split_setting_overrides(arguments[1:])
+    settings_paths, _ = split_campaign_presets(settings_paths)
+    settings_paths, _ = split_metadata_file(settings_paths)
+    return len(settings_paths) == 1
+
 def design_gpu_note() -> str:
     from bindcraft.accelerator import _oneapi_devices
     oneapi_devices = _oneapi_devices()
@@ -94,7 +108,7 @@ def main(arguments: list[str] | None=None) -> int:
     if missing:
         print(f'bindcraft: this environment has no {", ".join(missing)}; run bash install.sh, or activate the environment that carries them', file=sys.stderr)
         return 2
-    if designs:
+    if needs_design_gpu_note(arguments, designs):
         print(f'bindcraft: {design_gpu_note()}', flush=True)
     return run_command_line(arguments)
 if __name__ == '__main__':

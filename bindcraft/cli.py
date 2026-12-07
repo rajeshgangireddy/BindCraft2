@@ -153,10 +153,6 @@ def split_metadata_file(arguments: list[str]) -> tuple[list[str], str | None]:
     return paths, '' if named else metadata_path
 
 def design_card_name() -> str | None:
-    from bindcraft.accelerator import _oneapi_devices
-    oneapi_devices = _oneapi_devices()
-    if oneapi_devices:
-        return oneapi_devices[0].device_kind
     from bindcraft.design_workers import visible_design_gpus
     try:
         listing = subprocess.run(['nvidia-smi', '--query-gpu=uuid,name', '--format=csv,noheader'], capture_output=True, text=True, check=True).stdout
@@ -183,6 +179,12 @@ def operator_compile_cache_root() -> str | None:
         return None
 
 def use_campaign_compile_cache(settings_path: str, assignments: list[str]=()) -> str | None:
+    from bindcraft.accelerator import _disable_oneapi_compilation_cache, _oneapi_devices
+    if _oneapi_devices():
+        _disable_oneapi_compilation_cache()
+        if OPERATOR_COMPILATION_CACHE:
+            print('JAX_COMPILATION_CACHE_DIR is ignored on oneAPI; persistent executable caching is unavailable', file=sys.stderr, flush=True)
+        return None
     if OPERATOR_COMPILATION_CACHE:
         return OPERATOR_COMPILATION_CACHE
     card = design_card_name()

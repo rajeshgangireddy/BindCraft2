@@ -49,15 +49,15 @@ Match the choice to the **compute** nodes, not the login node. If they differ, n
 bash install.sh oneapi
 ```
 
-This pins JAX/JAXLIB 0.11.1 with the prerelease `jax-oneapi-plugin` and `jax-oneapi-pjrt` 0.11.1.dev20260820. The stack has been tested locally on an Arc Pro B70; other XPU models are not verified. The installer adds the environment's `lib/` directory to `LD_LIBRARY_PATH` when it manages `.venv`. For an existing environment, it prints the export command to use in each terminal; without this path the plugin may not load.
+This pins JAX and the matching oneAPI plugin to 0.11.2, within the project's supported JAX range. The backend is alpha and requires the Intel GPU compute driver; only Arc Pro B70 has been tested here. The installer adds the environment's `lib/` directory to `LD_LIBRARY_PATH` when it manages `.venv`. For an existing environment, it prints the export command to use in each terminal; without this path the plugin may not load.
 
 Check that JAX selected the Intel device:
 
 ```bash
-python -c "import jax; devices=jax.devices(); print([(d.platform, d.device_kind) for d in devices]); assert any(d.platform == 'oneapi' for d in devices)"
+python -c "import jax; devices=jax.devices('oneapi'); print(devices); assert devices"
 ```
 
-`jax.default_backend()` reports the generic `gpu` platform for this plugin, so check `device.platform`. Campaigns use one XPU in one process. The tested path uses stock attention; cuDNN and cuEquivariance require CUDA.
+The plugin registers the `oneapi` backend, while its device platform and `jax.default_backend()` are both `gpu`; check `jax.devices('oneapi')` to confirm selection. Campaigns use one XPU in one process. The tested path uses stock attention; cuDNN and cuEquivariance require CUDA.
 
 ### Installing into an environment you already have
 
@@ -92,7 +92,7 @@ Run this inside a GPU allocation, or on the workstation, to confirm the cards ar
 python -c "import jax; print(jax.devices()); assert jax.default_backend() == 'gpu', 'no GPU available to JAX'"
 ```
 
-`CudaDevice`s identify CUDA cards; the Intel plugin reports devices with platform `oneapi`. `[CpuDevice(id=0)]` means JAX fell back to the CPU. The installer flags this case when it can identify an accelerator that JAX did not take.
+`CudaDevice`s identify CUDA cards; `jax.devices('oneapi')` selects the Intel plugin's `OneapiDevice`. `[CpuDevice(id=0)]` means JAX fell back to the CPU. The installer flags this case when it can identify an accelerator that JAX did not take.
 
 ```bash
 python -m bindcraft.selfcheck cuda13              # after changing an environment by hand
@@ -111,9 +111,9 @@ A campaign designs against five multimer models and holds two monomer models bac
 
 ### Compiled-graph caches
 
-A prediction shape costs about 60 s to compile and 1.5 s to read back, so a campaign keeps its compiled graphs between runs under `~/.cache/bindcraft/compile_cache/<card>`, filed by device type because an executable is not portable across cards. CUDA uses `nvidia-smi` to name the card; oneAPI uses the JAX device kind. It prints `compiled graphs cached in <path>` when it does.
+On CUDA, BindCraft keeps compiled graphs between runs under `~/.cache/bindcraft/compile_cache/<card>`, filed by card because an executable is not portable across cards. It uses `nvidia-smi` to name the card and prints `compiled graphs cached in <path>` when it finds a writable cache. The oneAPI JAX 0.11.2 plugin cannot serialize its executables, so BindCraft disables persistent caching on XPU; each fresh process compiles its graphs again. An explicit `JAX_COMPILATION_CACHE_DIR` is ignored on XPU.
 
-If no device name is available, including inside the shipped container image without `nvidia-smi`, graphs go to `${TMPDIR:-/tmp}/bindcraft_xla_cache` and no caching line is printed, so every campaign pays its compiles again. Set `JAX_COMPILATION_CACHE_DIR` to keep them somewhere durable, which is also worth doing on a cluster whose nodes all carry the same card. Where the home cache exists but cannot be written, the graphs go under the campaign's own output folder.
+Except on oneAPI, if no device name is available, including inside the shipped container image without `nvidia-smi`, graphs go to `${TMPDIR:-/tmp}/bindcraft_xla_cache` and no caching line is printed, so every campaign pays its compiles again. Set `JAX_COMPILATION_CACHE_DIR` to keep them somewhere durable, which is also worth doing on a cluster whose nodes all carry the same card. Where the home cache exists but cannot be written, the graphs go under the campaign's own output folder.
 
 These are working files. Deleting them costs compile time and no results.
 
@@ -124,7 +124,7 @@ These are working files. Deleting them costs compile time and no results.
 | `BINDCRAFT_WEIGHTS` | The cache directory itself, in place of `~/.cache/bindcraft`. Set it before installing and in every job to share one copy across a group. |
 | `BINDCRAFT_AF2_PARAMS` | A directory already holding `params_<model>.npz`. This overrides everything, including the cache, and is what a site with a shared AlphaFold copy should set. |
 | `BINDCRAFT_MPNN_WEIGHTS` | The `weights_neutral` directory of a ProteinMPNN checkpoint set. `weights_negative` and `weights_positive` are read beside it, so all three variants move together and a campaign is refused if the one it asks for is missing. Unset it to use the shipped checkpoints. |
-| `XDG_CACHE_HOME` | Moves `~/.cache` itself, and with it both the weight cache and the compiled-graph cache. |
+| `XDG_CACHE_HOME` | Moves `~/.cache` itself, and with it the weight and any persistent compiled-graph caches. |
 
 `BINDCRAFT_AF2_PARAMS` wins over `BINDCRAFT_WEIGHTS`, which wins over `XDG_CACHE_HOME`, which wins over `~/.cache`. Parameters are accepted as `params/params_<model>.npz` or `params_<model>.npz` directly inside the named directory. Point at a directory, never at a single file.
 
@@ -376,7 +376,7 @@ The [trajectory viewer](outputs.md#trajectory-records-and-viewers) loads its 3Dm
 | A campaign runs, far slower than expected | JAX took the CPU. It warns once, inside a plugin traceback. | Run the device check above. In a container, see [reaching the cards](#reaching-the-cards-from-a-container); otherwise check the allocation asked for a GPU and that the accelerator matches the card. |
 | `jax did not start here` during installation | Login-node process limits, which do not apply on compute nodes. | Normal. Repeat the device check inside an allocation. |
 | `[CpuDevice(id=0)]` inside an allocation | No GPU in the allocation, a driver the wheels do not match, or a container with no driver injected. | `nvidia-smi` to confirm the card, then reinstall naming the accelerator, or set the two `NVIDIA_*` variables. |
-| oneAPI is selected but JAX reports only a CPU | The Intel runtime libraries were not found. | Activate the managed `.venv` or add the `lib/` path printed by `install.sh oneapi` to `LD_LIBRARY_PATH`; check for `device.platform == "oneapi"`. |
+| oneAPI is selected but JAX reports only a CPU | The Intel runtime libraries were not found. | Activate the managed `.venv` or add the `lib/` path printed by `install.sh oneapi` to `LD_LIBRARY_PATH`; check `jax.devices('oneapi')`. |
 | Works on the login node, fails on compute nodes | The installer read the login node's driver, and the compute cards are older. | `bash install.sh cuda12`. |
 | `AlphaFold parameters are not on this machine` | Nothing downloaded, or `BINDCRAFT_AF2_PARAMS` points somewhere without them. | `bindcraft fetch-weights`, or correct the variable. |
 | `checkpoints missing or unfinished` | An interrupted download, or an unpack that lost a model. | Delete `~/.cache/bindcraft/alphafold` and run `bindcraft fetch-weights` again. |

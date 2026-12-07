@@ -198,7 +198,7 @@ if ! "$python" -m bindcraft.selfcheck "$accelerator"; then
 fi
 # Whether it also runs here is a different question: a login node with tight process limits cannot
 # start a JAX runtime while its compute nodes are fine, so this reports rather than refuses.
-if backend=$("$python" -c 'import jax; devices=jax.devices(); print("oneapi" if any(device.platform == "oneapi" for device in devices) else jax.default_backend(), len(devices))' 2>/dev/null); then
+if backend=$("$python" -c 'import jax, sys; oneapi=sys.argv[1] == "oneapi"; devices=jax.devices("oneapi") if oneapi else jax.devices(); print("oneapi" if oneapi else jax.default_backend(), len(devices))' "$accelerator" 2>/dev/null); then
   echo "bindcraft: jax runs here on ${backend% *}, ${backend#* } device(s)"
   if [[ $accelerator == cuda* && ${backend% *} == cpu && -n $(nvidia-smi -L 2>/dev/null) ]]; then
     echo "bindcraft: this machine has a GPU and jax did not take it, so a campaign here would run on the CPU" >&2
@@ -209,6 +209,9 @@ if backend=$("$python" -c 'import jax; devices=jax.devices(); print("oneapi" if 
 else
   echo "bindcraft: jax did not start here, which is normal on a login node; check inside your allocation with"
   echo "  python -c 'import jax; print(jax.devices())'"
+  if [[ $accelerator == oneapi ]]; then
+    echo "bindcraft: no oneAPI device is visible here; a campaign will refuse CPU fallback" >&2
+  fi
 fi
 echo
 echo "bindcraft: installed, designing on $accelerator."
