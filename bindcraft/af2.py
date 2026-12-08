@@ -43,6 +43,9 @@ def one_worker_compiles(compile_shape: tuple, blocking: bool=True):
     if not cache_directory:
         yield True
         return
+    if _oneapi_devices():
+        yield True
+        return
     os.makedirs(cache_directory, exist_ok=True)
     shape_digest = hashlib.sha256(repr(compile_shape).encode()).hexdigest()[:16]
     lock_path = os.path.join(cache_directory, f'compile_{shape_digest}.lock')
@@ -447,8 +450,6 @@ class AlphaFoldDesignModel(DifferentiableProteinPredictor):
         if compile_only:
             return StructurePrediction(protein_complex=protein_complex, metrics={})
         positions, mask, metrics = compiled_prediction(*prediction_arguments)
-        if _oneapi_devices():
-            jax.block_until_ready((positions, mask, metrics))
         positions, mask = positions[:residue_count], mask[:residue_count]
         metrics = {name: trim_prediction_padding(value, residue_count) for name, value in metrics.items()}
         positions = align_prediction_to_target_template(positions, mask, atoms[:residue_count], atom_mask[:residue_count], flags[:residue_count])

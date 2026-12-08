@@ -205,15 +205,20 @@ def use_campaign_compile_cache(settings_path: str, assignments: list[str]=()) ->
     return None
 
 def design(settings_path: str, assignments: list[str]=(), metadata_path: str | None=None) -> None:
-    compile_cache = use_campaign_compile_cache(settings_path, assignments)
+    from bindcraft.accelerator import OneapiUnavailableError
+    try:
+        compile_cache = use_campaign_compile_cache(settings_path, assignments)
+    except OneapiUnavailableError as refusal:
+        print(f'campaign refused:\n{refusal}', file=sys.stderr)
+        raise SystemExit(2)
     from bindcraft.campaign import launch_campaign
     from bindcraft.design_workers import running_as_design_worker
+    from bindcraft.preflight import CampaignPreflightError
     if compile_cache and not running_as_design_worker():
         print(f'compiled graphs cached in {compile_cache}', flush=True)
-    from bindcraft.preflight import CampaignPreflightError
     try:
         status = launch_campaign(settings_path, assignments, metadata_path=metadata_path)
-    except (CampaignPreflightError, ValueError, OSError) as refusal:
+    except (CampaignPreflightError, OneapiUnavailableError, ValueError, OSError) as refusal:
         print(f'campaign refused:\n{refusal}', file=sys.stderr)
         raise SystemExit(2)
     if status:

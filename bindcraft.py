@@ -70,8 +70,8 @@ def needs_design_gpu_note(arguments: list[str], designs: bool) -> bool:
     from bindcraft.cli import split_campaign_presets, split_metadata_file, split_setting_overrides
     settings_paths, _ = split_setting_overrides(arguments[1:])
     settings_paths, _ = split_campaign_presets(settings_paths)
-    settings_paths, _ = split_metadata_file(settings_paths)
-    return len(settings_paths) == 1
+    settings_paths, metadata_path = split_metadata_file(settings_paths)
+    return len(settings_paths) == 1 and metadata_path != ''
 
 def design_gpu_note() -> str:
     from bindcraft.accelerator import _oneapi_devices
@@ -109,7 +109,13 @@ def main(arguments: list[str] | None=None) -> int:
         print(f'bindcraft: this environment has no {", ".join(missing)}; run bash install.sh, or activate the environment that carries them', file=sys.stderr)
         return 2
     if needs_design_gpu_note(arguments, designs):
-        print(f'bindcraft: {design_gpu_note()}', flush=True)
+        from bindcraft.accelerator import OneapiUnavailableError
+        try:
+            note = design_gpu_note()
+        except OneapiUnavailableError:
+            pass
+        else:
+            print(f'bindcraft: {note}', flush=True)
     return run_command_line(arguments)
 if __name__ == '__main__':
     sys.exit(main())

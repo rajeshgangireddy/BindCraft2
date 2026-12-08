@@ -26,6 +26,7 @@ class LauncherGpuNoteTests(unittest.TestCase):
             ['design', '--list-settings'],
             ['examples/pdl1.json', '--list-targets'],
             ['design'],
+            ['design', 'examples/pdl1.json', '--metadata'],
         )
         with (
             patch.object(launcher, 'missing_dependencies', return_value=()),
@@ -38,14 +39,22 @@ class LauncherGpuNoteTests(unittest.TestCase):
         gpu_note.assert_not_called()
 
     def test_campaign_with_a_settings_file_reports_the_device(self):
+        from bindcraft.accelerator import OneapiUnavailableError
+
         with (
             patch.object(launcher, 'missing_dependencies', return_value=()),
-            patch.object(launcher, 'run_command_line', return_value=0),
-            patch.object(launcher, 'design_gpu_note', return_value='test device') as gpu_note,
+            patch.object(launcher, 'run_command_line', return_value=0) as run_command,
+            patch.object(
+                launcher,
+                'design_gpu_note',
+                side_effect=['test device', OneapiUnavailableError('Intel XPU unavailable')],
+            ) as gpu_note,
             redirect_stdout(StringIO()),
         ):
             self.assertEqual(launcher.main(['design', 'examples/pdl1.json']), 0)
-        gpu_note.assert_called_once()
+            self.assertEqual(launcher.main(['design', 'examples/pdl1.json']), 0)
+        self.assertEqual(gpu_note.call_count, 2)
+        self.assertEqual(run_command.call_count, 2)
 
 
 if __name__ == '__main__':

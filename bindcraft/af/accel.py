@@ -2,6 +2,7 @@ import functools
 
 import jax
 import jax.numpy as jnp
+from bindcraft.accelerator import _oneapi_devices
 
 LOGIT_CLIP = 1e8
 
@@ -86,6 +87,8 @@ def attend(q, k, v, bias, nonbatched_bias=None, backend='stock', chunk_size=256)
 def supported_attention_backend(requested: str='auto') -> str:
     if requested != 'auto':
         return requested
+    if _oneapi_devices():
+        return 'chunked'
     probe_shape = (1, MIN_FUSED_LENGTH, 1, 8)
     probe_query = jnp.zeros(probe_shape, dtype=jnp.bfloat16)
     try:

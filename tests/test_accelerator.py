@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from bindcraft.accelerator import _disable_oneapi_compilation_cache, _oneapi_compiler_options, _oneapi_devices
+from bindcraft.accelerator import OneapiUnavailableError, _disable_oneapi_compilation_cache, _oneapi_compiler_options, _oneapi_devices
 from bindcraft.cli import use_campaign_compile_cache
 from bindcraft.design_workers import dispatch_design_workers
 
@@ -69,11 +69,51 @@ class OneapiConfidenceMetricsTests(unittest.TestCase):
 
 class OneapiDetectionTests(unittest.TestCase):
 
+    @patch.dict('os.environ', {'JAX_PLATFORMS': 'oneapi'})
     @patch('bindcraft.accelerator._local_devices', return_value=(SimpleNamespace(platform='gpu', device_kind='Intel Arc Pro B70'),))
     @patch('bindcraft.accelerator._oneapi_plugin_installed', return_value=True)
     def test_returns_oneapi_devices(self, _installed, _devices):
         self.assertEqual(_oneapi_devices(), _devices.return_value)
-        _devices.assert_called_once_with('oneapi')
+        _devices.assert_any_call('oneapi')
+
+    def test_only_applies_oneapi_policy_to_the_selected_backend(self):
+        cuda = SimpleNamespace(platform='gpu', device_kind='NVIDIA GeForce RTX 3090')
+        oneapi = SimpleNamespace(platform='gpu', device_kind='Intel Arc Pro B70')
+
+        with (
+            patch.dict('os.environ', {'JAX_PLATFORMS': ''}),
+            patch('bindcraft.accelerator._oneapi_plugin_installed', return_value=True),
+            patch(
+                'bindcraft.accelerator._local_devices',
+                side_effect=lambda backend=None: (oneapi,) if backend == 'oneapi' else (cuda,),
+            ),
+        ):
+            self.assertEqual(_oneapi_devices(), ())
+            self.assertIsNone(_oneapi_compiler_options())
+
+        with (
+            patch.dict('os.environ', {'JAX_PLATFORMS': ''}),
+            patch('bindcraft.accelerator._oneapi_plugin_installed', return_value=True),
+            patch(
+                'bindcraft.accelerator._local_devices',
+                side_effect=lambda backend=None: (oneapi,),
+            ),
+        ):
+            self.assertEqual(_oneapi_devices(), (oneapi,))
+
+        with (
+            patch.dict('os.environ', {'JAX_PLATFORMS': 'cuda'}),
+            patch('bindcraft.accelerator._oneapi_plugin_installed', return_value=True),
+            patch('bindcraft.accelerator._local_devices') as devices,
+        ):
+            self.assertEqual(_oneapi_devices(), ())
+        devices.assert_not_called()
+
+    @patch.dict('os.environ', {'JAX_PLATFORMS': 'oneapi'})
+    @patch('bindcraft.accelerator._oneapi_plugin_installed', return_value=False)
+    def test_refuses_an_explicit_oneapi_request_without_the_plugin(self, _installed):
+        with self.assertRaisesRegex(OneapiUnavailableError, 'oneAPI.*plugin'):
+            _oneapi_devices()
 
     @patch('bindcraft.accelerator._local_devices')
     @patch('bindcraft.accelerator._oneapi_plugin_installed', return_value=False)
@@ -84,8 +124,20 @@ class OneapiDetectionTests(unittest.TestCase):
     @patch('bindcraft.accelerator._local_devices', side_effect=(RuntimeError('oneAPI unavailable'), (SimpleNamespace(platform='cpu'),)))
     @patch('bindcraft.accelerator._oneapi_plugin_installed', return_value=True)
     def test_refuses_cpu_fallback_when_oneapi_plugin_is_installed(self, _installed, _devices):
-        with self.assertRaisesRegex(RuntimeError, 'LD_LIBRARY_PATH'):
-            _oneapi_devices()
+        with patch.dict('os.environ', {'JAX_PLATFORMS': ''}):
+            with self.assertRaisesRegex(OneapiUnavailableError, 'LD_LIBRARY_PATH'):
+                _oneapi_devices()
+
+    def test_auto_attention_skips_cudnn_probe_on_oneapi(self):
+        from bindcraft.af.accel import supported_attention_backend
+
+        with (
+            patch('bindcraft.af.accel._oneapi_devices', return_value=(SimpleNamespace(),)),
+            patch('bindcraft.af.accel.jax.nn.dot_product_attention') as probe,
+            patch('bindcraft.af.accel.jax.block_until_ready'),
+        ):
+            self.assertEqual(supported_attention_backend(), 'chunked')
+        probe.assert_not_called()
 
     @patch('bindcraft.accelerator._oneapi_devices', return_value=(SimpleNamespace(platform='oneapi'),))
     def test_disables_command_buffers_for_oneapi_jits(self, _devices):
@@ -101,11 +153,46 @@ class OneapiCacheTests(unittest.TestCase):
     def test_disables_persistent_compilation_cache(self):
         import jax
 
-        devices = _oneapi_devices()
-        if not devices:
-            self.skipTest('requires an available oneAPI device')
-        _disable_oneapi_compilation_cache()
-        self.assertFalse(jax.config.jax_enable_compilation_cache)
+        previous_enabled = jax.config.jax_enable_compilation_cache
+        previous_directory = jax.config.jax_compilation_cache_dir
+        try:
+            jax.config.update('jax_enable_compilation_cache', True)
+            jax.config.update('jax_compilation_cache_dir', '/tmp/bindcraft-test-cache')
+            _disable_oneapi_compilation_cache()
+            self.assertFalse(jax.config.jax_enable_compilation_cache)
+            self.assertIsNone(jax.config.jax_compilation_cache_dir)
+        finally:
+            jax.config.update('jax_compilation_cache_dir', previous_directory)
+            jax.config.update('jax_enable_compilation_cache', previous_enabled)
+
+    def test_xpu_compile_does_not_touch_the_persistent_cache_lock(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from bindcraft.af2 import one_worker_compiles
+
+        cache_directory = '/unwritable/cache'
+        with (
+            patch('bindcraft.af2._oneapi_devices', return_value=(SimpleNamespace(),)),
+            patch.dict(os.environ, {'JAX_COMPILATION_CACHE_DIR': cache_directory}),
+            patch('os.makedirs', side_effect=PermissionError('persistent cache is disabled')) as make_directory,
+            patch('os.open', side_effect=PermissionError('persistent cache is disabled')) as open_file,
+        ):
+            with one_worker_compiles(('model', 192)) as compiling:
+                self.assertTrue(compiling)
+        make_directory.assert_not_called()
+        open_file.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as cache_directory:
+            with (
+                patch('bindcraft.af2._oneapi_devices', return_value=()),
+                patch.dict(os.environ, {'JAX_COMPILATION_CACHE_DIR': cache_directory}),
+            ):
+                with one_worker_compiles(('model', 192)) as compiling:
+                    self.assertTrue(compiling)
+                    self.assertEqual(len(list(Path(cache_directory).glob('*.lock'))), 1)
+            self.assertEqual(list(Path(cache_directory).iterdir()), [])
 
 
 class OneapiWorkerTests(unittest.TestCase):
@@ -123,6 +210,22 @@ class OneapiWorkerTests(unittest.TestCase):
         self.assertIsNone(dispatch_design_workers({'auto_multi_gpu': True}, 'logs'))
         plan_workers.assert_not_called()
         disable_cache.assert_called_once()
+
+    def test_oneapi_startup_failure_is_a_campaign_refusal(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        from bindcraft.cli import design
+
+        stderr = StringIO()
+        with (
+            patch('bindcraft.cli.use_campaign_compile_cache', side_effect=OneapiUnavailableError('Intel XPU unavailable')),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as exit_error,
+        ):
+            design('settings.json')
+        self.assertEqual(exit_error.exception.code, 2)
+        self.assertIn('campaign refused:', stderr.getvalue())
 
     @patch('bindcraft.design_workers._disable_oneapi_compilation_cache')
     @patch('bindcraft.design_workers._oneapi_devices', return_value=(SimpleNamespace(platform='oneapi'),))
